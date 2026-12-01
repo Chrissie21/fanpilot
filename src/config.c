@@ -78,6 +78,8 @@ bool config_load(const char *path, Config *out, bool secure) {
         {CFSTR("PerformanceLoad"), &config.performance_load},
         {CFSTR("ExtremeLoad"), &config.extreme_load},
         {CFSTR("GPUActivationTemperature"), &config.gpu_activation_temperature},
+        {CFSTR("DGPUMinimumFraction"), &config.dgpu_minimum_fraction},
+        {CFSTR("DGPUHoldSeconds"), &config.dgpu_hold_seconds},
         {CFSTR("PerformanceTemperature"), &config.performance_temperature},
         {CFSTR("ExtremeTemperature"), &config.extreme_temperature},
         {CFSTR("EmergencyTemperature"), &config.emergency_temperature},

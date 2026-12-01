@@ -19,7 +19,7 @@ build/tests: tests/test.c src/smc.c src/policy.c src/config.c $(wildcard src/*.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -fsanitize=address,undefined tests/test.c src/smc.c src/policy.c src/config.c $(LDLIBS) -o $@
 
 build/hardware-tests: tests/hardware.c src/telemetry.c $(wildcard src/*.h) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -fsanitize=address,undefined tests/hardware.c src/telemetry.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -fsanitize=address,undefined tests/hardware.c $(LDLIBS) -o $@
 
 test: build/tests build/hardware-tests
 	./build/tests

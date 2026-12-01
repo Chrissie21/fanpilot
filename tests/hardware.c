@@ -1,4 +1,4 @@
-#include "telemetry.h"
+#include "../src/telemetry.c"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +66,36 @@ static Hardware fixture(void) {
 }
 
 int main(void) {
+    bool known;
+    check(dgpu_state(CFSTR("GFX0"), &known) && known);
+    check(!dgpu_state(CFSTR("IGPU"), &known) && known);
+    check(!dgpu_state(NULL, &known) && !known);
+    check(!dgpu_state(CFSTR("unknown"), &known) && !known);
+    check(!dgpu_state(kCFBooleanTrue, &known) && !known);
+    CFMutableDictionaryRef stats = CFDictionaryCreateMutable(NULL, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    double utilization = 0, activity = 100, relative = 85;
+    CFNumberRef value = CFNumberCreate(NULL, kCFNumberDoubleType, &utilization);
+    CFNumberRef busy = CFNumberCreate(NULL, kCFNumberDoubleType, &activity);
+    CFNumberRef scaled = CFNumberCreate(NULL, kCFNumberDoubleType, &relative);
+    CFDictionarySetValue(stats, CFSTR("Device Utilization %"), value);
+    CFDictionarySetValue(stats, CFSTR("GPU Activity(%)"), busy);
+    CFDictionarySetValue(stats, CFSTR("Device Utilization % at cur p-state"), scaled);
+    check(gpu_utilization(stats) == 0);
+    CFDictionaryRemoveValue(stats, CFSTR("Device Utilization %"));
+    check(gpu_utilization(stats) == .85);
+    CFDictionarySetValue(stats, CFSTR("Device Utilization %"), kCFBooleanTrue);
+    check(gpu_utilization(stats) == .85);
+    CFDictionaryRemoveValue(stats, CFSTR("Device Utilization % at cur p-state"));
+    check(gpu_utilization(stats) == 1);
+    CFDictionaryRemoveAllValues(stats);
+    check(isnan(gpu_utilization(stats)));
+    check(isnan(gpu_utilization(NULL)));
+    check(isnan(gpu_utilization(CFSTR("invalid"))));
+    CFRelease(value);
+    CFRelease(busy);
+    CFRelease(scaled);
+    CFRelease(stats);
     Hardware h = fixture();
     double targets[] = {3000, 4000};
     check(hardware_automatic(&h));

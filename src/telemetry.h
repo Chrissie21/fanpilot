@@ -21,7 +21,8 @@ typedef struct {
     mach_port_t host;
     uint32_t ticks[4];
     bool ticks_valid;
-    io_service_t gpus[MAX_GPUS];
+    io_service_t gpus[MAX_GPUS], mux;
+    bool gpu_discrete[MAX_GPUS];
     size_t gpu_count;
     double gpu_refresh;
     char model[64];

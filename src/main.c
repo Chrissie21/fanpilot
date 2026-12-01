@@ -120,6 +120,8 @@ static void write_status(FILE *file, Hardware *h, const Sample *s, const Policy 
     json_number(file, s->cpu);
     fputs(",\"gpu_load\":", file);
     json_number(file, s->gpu);
+    fprintf(file, ",\"dgpu_active\":%s", s->dgpu_state_known ?
+            (s->dgpu_active ? "true" : "false") : "null");
     fprintf(file, ",\"fraction\":%.4f,\"samples\":%lu,\"uptime_seconds\":%.1f,"
             "\"process_cpu_seconds\":%.6f,\"peak_rss_bytes\":%ld,\"fans\":[",
             p->fraction, samples, elapsed, cpu, usage.ru_maxrss);

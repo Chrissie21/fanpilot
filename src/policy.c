@@ -13,7 +13,7 @@ void config_defaults(Config *c) {
         },
         .interval = 2, .idle_interval = 5, .performance_load = .35,
         .extreme_load = .75, .performance_temperature = 65,
-        .gpu_activation_temperature = 55,
+        .gpu_activation_temperature = 55, .dgpu_minimum_fraction = .51, .dgpu_hold_seconds = 90,
         .extreme_temperature = 76, .emergency_temperature = 85,
         .die_emergency_temperature = 95, .upgrade_seconds = 8,
         .downgrade_seconds = 90, .hysteresis = 2,
@@ -26,9 +26,11 @@ bool config_valid(const Config *c) {
         c->extreme_load, c->performance_temperature, c->extreme_temperature,
         c->emergency_temperature, c->die_emergency_temperature, c->upgrade_seconds,
         c->downgrade_seconds, c->hysteresis, c->ramp_up, c->ramp_down,
-        c->gpu_activation_temperature};
+        c->gpu_activation_temperature, c->dgpu_minimum_fraction, c->dgpu_hold_seconds};
     for (size_t i = 0; i < sizeof(values) / sizeof(*values); i++)
         if (!isfinite(values[i])) return false;
+    if (c->dgpu_minimum_fraction < 0 || c->dgpu_minimum_fraction > 1 ||
+        c->dgpu_hold_seconds < 0 || c->dgpu_hold_seconds > 600) return false;
     if (c->interval < 1 || c->interval > 5 || c->idle_interval < c->interval ||
         c->idle_interval > 10 || c->performance_load < .05 ||
         c->performance_load >= c->extreme_load || c->extreme_load > 1 ||
@@ -161,7 +163,11 @@ double policy_step(Policy *p, const Config *c, Sample s) {
             p->downgrade_seconds = 0;
         }
     }
+    if (s.dgpu_state_known && s.dgpu_active) p->dgpu_seconds = c->dgpu_hold_seconds;
+    else p->dgpu_seconds = fmax(0, p->dgpu_seconds - (gap ? fmax(0, s.elapsed) : dt));
     double desired = curve_value(&c->curves[p->mode], p->temperature);
+    if ((s.dgpu_state_known && s.dgpu_active) || p->dgpu_seconds > 0)
+        desired = fmax(desired, c->dgpu_minimum_fraction);
     p->fraction += clamp(desired - p->fraction, -c->ramp_down * dt, c->ramp_up * dt);
     return clamp(p->fraction, 0, 1);
 }

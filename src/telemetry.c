@@ -67,6 +67,7 @@ bool hardware_open(Hardware *h) {
     h->has_gpu_die = discover_temperature(&h->smc, gpu_die, 4, &h->gpu_die_key);
     h->has_forced = smc_key(&h->smc, "FS! ", &h->forced_key);
     if (!h->has_forced) goto fail;
+    h->mux = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleMuxControl"));
     h->host = mach_host_self();
     return true;
 fail:
@@ -76,6 +77,8 @@ fail:
 
 void hardware_close(Hardware *h) {
     for (size_t i = 0; i < h->gpu_count; i++) IOObjectRelease(h->gpus[i]);
+    if (h->mux) IOObjectRelease(h->mux);
+    h->mux = 0;
     if (h->host) mach_port_deallocate(mach_task_self(), h->host);
     smc_close(&h->smc);
     h->gpu_count = 0;
@@ -106,7 +109,19 @@ static void refresh_gpus(Hardware *h, double now) {
                                     &iterator) == KERN_SUCCESS) {
         io_service_t service;
         while ((service = IOIteratorNext(iterator))) {
-            if (h->gpu_count < MAX_GPUS) h->gpus[h->gpu_count++] = service;
+            if (h->gpu_count < MAX_GPUS) {
+                size_t i = h->gpu_count++;
+                h->gpus[i] = service;
+                CFTypeRef vendor = IORegistryEntrySearchCFProperty(service, kIOServicePlane,
+                    CFSTR("vendor-id"), NULL, kIORegistryIterateRecursively | kIORegistryIterateParents);
+                h->gpu_discrete[i] = false;
+                if (vendor && CFGetTypeID(vendor) == CFDataGetTypeID() && CFDataGetLength(vendor) >= 2) {
+                    const UInt8 *bytes = CFDataGetBytePtr(vendor);
+                    unsigned id = (unsigned)bytes[0] | (unsigned)bytes[1] << 8;
+                    h->gpu_discrete[i] = id == 0x1002 || id == 0x10de;
+                }
+                if (vendor) CFRelease(vendor);
+            }
             else IOObjectRelease(service);
         }
         IOObjectRelease(iterator);
@@ -114,26 +129,40 @@ static void refresh_gpus(Hardware *h, double now) {
     h->gpu_refresh = now + 60;
 }
 
-static double gpu_usage(Hardware *h, double now) {
-    if (now >= h->gpu_refresh) refresh_gpus(h, now);
-    double highest = NAN;
+static bool dgpu_state(CFTypeRef active, bool *known) {
+    *known = active && CFGetTypeID(active) == CFStringGetTypeID() &&
+        (CFEqual(active, CFSTR("GFX0")) || CFEqual(active, CFSTR("IGPU")));
+    return *known && CFEqual(active, CFSTR("GFX0"));
+}
+
+static double gpu_utilization(CFTypeRef stats) {
+    if (!stats || CFGetTypeID(stats) != CFDictionaryGetTypeID()) return NAN;
     const CFStringRef keys[] = {CFSTR("Device Utilization %"),
         CFSTR("Device Utilization % at cur p-state"), CFSTR("GPU Activity(%)")};
+    for (size_t k = 0; k < sizeof(keys) / sizeof(*keys); k++) {
+        CFTypeRef item = CFDictionaryGetValue(stats, keys[k]);
+        double value;
+        if (item && CFGetTypeID(item) == CFNumberGetTypeID() &&
+            CFNumberGetValue(item, kCFNumberDoubleType, &value) &&
+            isfinite(value) && value >= 0 && value <= 100) return value / 100;
+    }
+    return NAN;
+}
+
+static double gpu_usage(Hardware *h, Sample *s, double now) {
+    CFTypeRef active = h->mux ? IORegistryEntryCreateCFProperty(h->mux,
+        CFSTR("ActiveGPU"), NULL, 0) : NULL;
+    s->dgpu_active = dgpu_state(active, &s->dgpu_state_known);
+    if (active) CFRelease(active);
+    if (now >= h->gpu_refresh) refresh_gpus(h, now);
+    double highest = NAN;
     for (size_t i = 0; i < h->gpu_count; i++) {
+        if (s->dgpu_state_known && h->gpu_discrete[i] != s->dgpu_active) continue;
         CFTypeRef stats = IORegistryEntryCreateCFProperty(h->gpus[i],
                                 CFSTR("PerformanceStatistics"), NULL, 0);
-        if (!stats) continue;
-        if (CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
-            for (size_t k = 0; k < sizeof(keys) / sizeof(*keys); k++) {
-                CFTypeRef item = CFDictionaryGetValue(stats, keys[k]);
-                double value;
-                if (item && CFGetTypeID(item) == CFNumberGetTypeID() &&
-                    CFNumberGetValue(item, kCFNumberDoubleType, &value) &&
-                    isfinite(value) && value >= 0 && value <= 100)
-                    highest = isnan(highest) ? value / 100 : fmax(highest, value / 100);
-            }
-        }
-        CFRelease(stats);
+        double value = gpu_utilization(stats);
+        if (isfinite(value)) highest = isnan(highest) ? value : fmax(highest, value);
+        if (stats) CFRelease(stats);
     }
     return highest;
 }
@@ -151,7 +180,7 @@ bool hardware_sample(Hardware *h, Sample *s, double now) {
     s->die_temperature = fmax(die, gpu_die);
     s->sensors_valid = ok;
     s->cpu = cpu_usage(h);
-    s->gpu = gpu_usage(h, now);
+    s->gpu = gpu_usage(h, s, now);
     return ok;
 }
 

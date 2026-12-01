@@ -162,6 +162,9 @@ static void configurations(void) {
         "<plist><dict><key>Typo</key><real>2</real></dict></plist>",
         "<plist><dict><key>Interval</key><real>0</real></dict></plist>",
         "<plist><dict><key>Interval</key><string>2</string></dict></plist>",
+        "<plist><dict><key>DGPUMinimumFraction</key><real>1.1</real></dict></plist>",
+        "<plist><dict><key>DGPUHoldSeconds</key><real>-1</real></dict></plist>",
+        "<plist><dict><key>DGPUHoldSeconds</key><true/></dict></plist>",
         "<plist><dict><key>Curves</key><array/></dict></plist>",
         "<plist><dict><key>Curves</key><array><string>x</string><array/><array/></array></dict></plist>",
         "not a plist"
@@ -177,6 +180,17 @@ static void configurations(void) {
                         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     check(plist_write(path, dict, 0600));
     check(config_load(path, &c, false));
+    check(c.dgpu_minimum_fraction == .51 && c.dgpu_hold_seconds == 90);
+    double floor = .6, hold = 30;
+    CFNumberRef floor_value = CFNumberCreate(NULL, kCFNumberDoubleType, &floor);
+    CFNumberRef hold_value = CFNumberCreate(NULL, kCFNumberDoubleType, &hold);
+    CFDictionarySetValue(dict, CFSTR("DGPUMinimumFraction"), floor_value);
+    CFDictionarySetValue(dict, CFSTR("DGPUHoldSeconds"), hold_value);
+    check(plist_write(path, dict, 0600));
+    check(config_load(path, &c, false));
+    check(c.dgpu_minimum_fraction == .6 && c.dgpu_hold_seconds == 30);
+    CFRelease(floor_value);
+    CFRelease(hold_value);
     struct stat st;
     check(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
     chmod(path, 0666);
@@ -188,12 +202,66 @@ static void configurations(void) {
     CFRelease(dict);
 }
 
+static void dgpu_cooling(void) {
+    Config c;
+    config_defaults(&c);
+    Policy p = {0};
+    Sample s = sample(40, .05);
+    for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    s.dgpu_state_known = s.dgpu_active = true;
+    for (unsigned i = 0; i < 3; i++) policy_step(&p, &c, s);
+    check(p.mode == BALANCED && p.fraction == .51);
+    check(fan_target(p.fraction, 2160, 5927) == 3023);
+    check(fan_target(p.fraction, 2000, 5489) == 2799);
+    s.dgpu_active = false;
+    for (unsigned i = 0; i < 44; i++) policy_step(&p, &c, s);
+    check(p.fraction == .51);
+    policy_step(&p, &c, s);
+    check(p.fraction < .51 && p.fraction >= .51 - c.ramp_down * 2);
+    for (unsigned i = 0; i < 20; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    s.dgpu_active = true;
+    s.dgpu_state_known = false;
+    policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    s.dgpu_state_known = true;
+    s.temperature = 78;
+    for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, s);
+    check(p.fraction > .51 && p.mode == EXTREME);
+    s.sensors_valid = false;
+    check(policy_step(&p, &c, s) == 1 && p.emergency);
+    p = (Policy){0};
+    s = sample(40, .05);
+    s.dgpu_state_known = s.dgpu_active = true;
+    for (unsigned i = 0; i < 3; i++) policy_step(&p, &c, s);
+    s.dgpu_active = false;
+    s.elapsed = 3600;
+    policy_step(&p, &c, s);
+    check(p.dgpu_seconds == 0 && p.fraction < .51);
+    c.dgpu_minimum_fraction = 0;
+    p = (Policy){0};
+    s.elapsed = 2;
+    s.dgpu_active = true;
+    for (unsigned i = 0; i < 3; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    c.dgpu_minimum_fraction = NAN;
+    check(!config_valid(&c));
+    config_defaults(&c);
+    c.dgpu_minimum_fraction = 1.01;
+    check(!config_valid(&c));
+    config_defaults(&c);
+    c.dgpu_hold_seconds = -1;
+    check(!config_valid(&c));
+}
+
 int main(void) {
     curves();
     transitions();
     emergencies();
     encoding();
     configurations();
+    dgpu_cooling();
     printf("%u checks passed.\n", checks);
     return 0;
 }

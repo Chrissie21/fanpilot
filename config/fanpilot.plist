@@ -101,6 +101,10 @@
 			</dict>
 		</array>
 	</array>
+	<key>DGPUMinimumFraction</key>
+	<real>0.51</real>
+	<key>DGPUHoldSeconds</key>
+	<real>90.0</real>
 	<key>DieEmergencyTemperature</key>
 	<real>95.0</real>
 	<key>DowngradeSeconds</key>
