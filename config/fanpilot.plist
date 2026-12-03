@@ -133,5 +133,11 @@
 	<real>0.1</real>
 	<key>UpgradeSeconds</key>
 	<real>8.0</real>
+	<key>WorkloadLoad</key>
+	<real>0.60</real>
+	<key>WorkloadMinimumFraction</key>
+	<real>0.65</real>
+	<key>WorkloadHoldSeconds</key>
+	<real>30.0</real>
 </dict>
 </plist>

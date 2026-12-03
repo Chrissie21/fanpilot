@@ -165,6 +165,10 @@ static void configurations(void) {
         "<plist><dict><key>DGPUMinimumFraction</key><real>1.1</real></dict></plist>",
         "<plist><dict><key>DGPUHoldSeconds</key><real>-1</real></dict></plist>",
         "<plist><dict><key>DGPUHoldSeconds</key><true/></dict></plist>",
+        "<plist><dict><key>WorkloadLoad</key><real>0.1</real></dict></plist>",
+        "<plist><dict><key>WorkloadMinimumFraction</key><real>1.1</real></dict></plist>",
+        "<plist><dict><key>WorkloadHoldSeconds</key><real>0</real></dict></plist>",
+        "<plist><dict><key>WorkloadLoad</key><true/></dict></plist>",
         "<plist><dict><key>Curves</key><array/></dict></plist>",
         "<plist><dict><key>Curves</key><array><string>x</string><array/><array/></array></dict></plist>",
         "not a plist"
@@ -181,14 +185,21 @@ static void configurations(void) {
     check(plist_write(path, dict, 0600));
     check(config_load(path, &c, false));
     check(c.dgpu_minimum_fraction == .51 && c.dgpu_hold_seconds == 90);
+    check(c.workload_load == .6 && c.workload_minimum_fraction == .65 &&
+          c.workload_hold_seconds == 30);
     double floor = .6, hold = 30;
     CFNumberRef floor_value = CFNumberCreate(NULL, kCFNumberDoubleType, &floor);
     CFNumberRef hold_value = CFNumberCreate(NULL, kCFNumberDoubleType, &hold);
     CFDictionarySetValue(dict, CFSTR("DGPUMinimumFraction"), floor_value);
     CFDictionarySetValue(dict, CFSTR("DGPUHoldSeconds"), hold_value);
+    CFDictionarySetValue(dict, CFSTR("WorkloadLoad"), floor_value);
+    CFDictionarySetValue(dict, CFSTR("WorkloadMinimumFraction"), floor_value);
+    CFDictionarySetValue(dict, CFSTR("WorkloadHoldSeconds"), hold_value);
     check(plist_write(path, dict, 0600));
     check(config_load(path, &c, false));
     check(c.dgpu_minimum_fraction == .6 && c.dgpu_hold_seconds == 30);
+    check(c.workload_load == .6 && c.workload_minimum_fraction == .6 &&
+          c.workload_hold_seconds == 30);
     CFRelease(floor_value);
     CFRelease(hold_value);
     struct stat st;
@@ -255,6 +266,91 @@ static void dgpu_cooling(void) {
     check(!config_valid(&c));
 }
 
+static void workload_cooling(void) {
+    Config c;
+    config_defaults(&c);
+    Policy p = {0};
+    Sample s = sample(40, .05);
+    for (unsigned i = 0; i < 20; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    s.cpu = .9;
+    for (unsigned i = 0; i < 3; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0 && p.workload_hold == 0);
+    s.cpu = .05;
+    for (unsigned i = 0; i < 20; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0 && p.workload_seconds == 0);
+    s.cpu = .65;
+    for (unsigned i = 0; i < 7; i++) policy_step(&p, &c, s);
+    check(p.fraction == .65 && p.workload_hold == 30);
+    check(fan_target(p.fraction, 2160, 5927) == 3853);
+    check(fan_target(p.fraction, 2000, 5489) == 3568);
+    s.cpu = .05;
+    for (unsigned i = 0; i < 14; i++) policy_step(&p, &c, s);
+    check(p.fraction == .65 && p.workload_hold == 2);
+    s.cpu = .5;
+    policy_step(&p, &c, s);
+    check(p.fraction == .65 && p.workload_hold == 30);
+    s.cpu = .05;
+    for (unsigned i = 0; i < 15; i++) policy_step(&p, &c, s);
+    check(p.workload_hold == 0 && p.fraction < .65);
+    check(p.fraction >= .65 - c.ramp_down * s.elapsed);
+    for (unsigned i = 0; i < 100; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    s.cpu = .5;
+    for (unsigned i = 0; i < 20; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0 && p.workload_hold == 0);
+    p = (Policy){0};
+    s.cpu = .05;
+    s.gpu = .95;
+    for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0 && p.workload_hold == 0);
+    s.dgpu_state_known = s.dgpu_active = true;
+    for (unsigned i = 0; i < 7; i++) policy_step(&p, &c, s);
+    check(p.fraction == .65 && p.workload_hold == 30);
+    Sample hot = s;
+    hot.temperature = 78;
+    for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, hot);
+    check(p.fraction > .65);
+    s.elapsed = 3600;
+    policy_step(&p, &c, s);
+    check(p.workload_hold == 0 && p.workload_seconds == c.interval);
+    s.elapsed = 2;
+    s.sensors_valid = false;
+    check(policy_step(&p, &c, s) == 1 && p.emergency);
+    config_defaults(&c);
+    c.workload_minimum_fraction = 0;
+    p = (Policy){0};
+    s = sample(40, .65);
+    for (unsigned i = 0; i < 15; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    c.workload_load = NAN;
+    check(!config_valid(&c));
+    config_defaults(&c);
+    c.workload_minimum_fraction = INFINITY;
+    check(!config_valid(&c));
+    config_defaults(&c);
+    c.workload_hold_seconds = NAN;
+    check(!config_valid(&c));
+}
+
+static void die_cooling(void) {
+    Config c;
+    config_defaults(&c);
+    Policy p = {0};
+    Sample s = sample(40, .05);
+    for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, s);
+    check(p.fraction == 0);
+    s.die_temperature = 85;
+    for (unsigned i = 0; i < 5; i++) policy_step(&p, &c, s);
+    check(p.fraction == .75 && !p.emergency);
+    s.die_temperature = 65;
+    double before = p.fraction;
+    policy_step(&p, &c, s);
+    check(p.fraction < before && p.fraction >= before - c.ramp_down * s.elapsed);
+    s.die_temperature = 95;
+    check(policy_step(&p, &c, s) == 1 && p.emergency);
+}
+
 int main(void) {
     curves();
     transitions();
@@ -262,6 +358,8 @@ int main(void) {
     encoding();
     configurations();
     dgpu_cooling();
+    workload_cooling();
+    die_cooling();
     printf("%u checks passed.\n", checks);
     return 0;
 }

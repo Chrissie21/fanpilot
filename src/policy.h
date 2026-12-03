@@ -13,6 +13,7 @@ typedef struct {
     Curve curves[3];
     double interval, idle_interval, performance_load, extreme_load;
     double gpu_activation_temperature, dgpu_minimum_fraction, dgpu_hold_seconds;
+    double workload_load, workload_minimum_fraction, workload_hold_seconds;
     double performance_temperature, extreme_temperature, emergency_temperature;
     double die_emergency_temperature, upgrade_seconds, downgrade_seconds;
     double hysteresis, ramp_up, ramp_down;
@@ -22,6 +23,7 @@ typedef struct {
     Mode candidate;
     bool initialized, emergency, gpu_active;
     double candidate_seconds, downgrade_seconds, recovery_seconds, dgpu_seconds;
+    double workload_seconds, workload_hold;
     double load, temperature, last_temperature, fraction;
 } Policy;
 typedef struct {

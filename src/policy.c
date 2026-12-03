@@ -14,6 +14,7 @@ void config_defaults(Config *c) {
         .interval = 2, .idle_interval = 5, .performance_load = .35,
         .extreme_load = .75, .performance_temperature = 65,
         .gpu_activation_temperature = 55, .dgpu_minimum_fraction = .51, .dgpu_hold_seconds = 90,
+        .workload_load = .60, .workload_minimum_fraction = .65, .workload_hold_seconds = 30,
         .extreme_temperature = 76, .emergency_temperature = 85,
         .die_emergency_temperature = 95, .upgrade_seconds = 8,
         .downgrade_seconds = 90, .hysteresis = 2,
@@ -26,11 +27,15 @@ bool config_valid(const Config *c) {
         c->extreme_load, c->performance_temperature, c->extreme_temperature,
         c->emergency_temperature, c->die_emergency_temperature, c->upgrade_seconds,
         c->downgrade_seconds, c->hysteresis, c->ramp_up, c->ramp_down,
-        c->gpu_activation_temperature, c->dgpu_minimum_fraction, c->dgpu_hold_seconds};
+        c->gpu_activation_temperature, c->dgpu_minimum_fraction, c->dgpu_hold_seconds,
+        c->workload_load, c->workload_minimum_fraction, c->workload_hold_seconds};
     for (size_t i = 0; i < sizeof(values) / sizeof(*values); i++)
         if (!isfinite(values[i])) return false;
     if (c->dgpu_minimum_fraction < 0 || c->dgpu_minimum_fraction > 1 ||
         c->dgpu_hold_seconds < 0 || c->dgpu_hold_seconds > 600) return false;
+    if (c->workload_load < .3 || c->workload_load > 1 ||
+        c->workload_minimum_fraction < 0 || c->workload_minimum_fraction > 1 ||
+        c->workload_hold_seconds < 15 || c->workload_hold_seconds > 120) return false;
     if (c->interval < 1 || c->interval > 5 || c->idle_interval < c->interval ||
         c->idle_interval > 10 || c->performance_load < .05 ||
         c->performance_load >= c->extreme_load || c->extreme_load > 1 ||
@@ -105,8 +110,18 @@ double policy_step(Policy *p, const Config *c, Sample s) {
     bool first = !p->initialized;
     if (gap) {
         p->candidate_seconds = p->downgrade_seconds = p->recovery_seconds = 0;
+        p->workload_seconds = p->workload_hold = 0;
         p->load = load;
     }
+    double workload = fmax(isfinite(s.cpu) ? clamp(s.cpu, 0, 1) : 0,
+        (p->gpu_active || (s.dgpu_state_known && s.dgpu_active)) && isfinite(s.gpu) ?
+        clamp(s.gpu, 0, 1) : 0);
+    if (workload >= c->workload_load) p->workload_seconds += dt;
+    else p->workload_seconds = 0;
+    if (p->workload_seconds >= c->upgrade_seconds ||
+        (p->workload_hold > 0 && workload >= c->workload_load - .15))
+        p->workload_hold = c->workload_hold_seconds;
+    else p->workload_hold = fmax(0, p->workload_hold - dt);
     if (first) {
         p->load = load;
         p->temperature = p->last_temperature = valid ? s.temperature : 85;
@@ -166,6 +181,9 @@ double policy_step(Policy *p, const Config *c, Sample s) {
     if (s.dgpu_state_known && s.dgpu_active) p->dgpu_seconds = c->dgpu_hold_seconds;
     else p->dgpu_seconds = fmax(0, p->dgpu_seconds - (gap ? fmax(0, s.elapsed) : dt));
     double desired = curve_value(&c->curves[p->mode], p->temperature);
+    const Curve die_curve = {4, {{65, 0}, {75, .5}, {85, .75}, {95, 1}}};
+    desired = fmax(desired, curve_value(&die_curve, s.die_temperature));
+    if (p->workload_hold > 0) desired = fmax(desired, c->workload_minimum_fraction);
     if ((s.dgpu_state_known && s.dgpu_active) || p->dgpu_seconds > 0)
         desired = fmax(desired, c->dgpu_minimum_fraction);
     p->fraction += clamp(desired - p->fraction, -c->ramp_down * dt, c->ramp_up * dt);
