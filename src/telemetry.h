@@ -9,7 +9,7 @@
 #define MAX_GPUS 8
 
 typedef struct {
-    SmcKey minimum_key, maximum_key, actual_key;
+    SmcKey minimum_key, maximum_key, actual_key, target_key, mode_key;
     double minimum, maximum, actual, applied;
 } Fan;
 typedef struct {
@@ -28,6 +28,7 @@ typedef struct {
     char model[64];
 } Hardware;
 
+bool hardware_model(char *model, size_t size);
 bool hardware_open(Hardware *hardware);
 void hardware_close(Hardware *hardware);
 bool hardware_sample(Hardware *hardware, Sample *sample, double now);

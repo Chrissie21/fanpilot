@@ -260,8 +260,13 @@ static int loop(Hardware *h, const char *path, Config config, bool control, doub
             targets[i] = fan_target(fraction, h->fans[i].minimum, h->fans[i].maximum);
         bool transition = !samples || old_mode != policy.mode || old_emergency != policy.emergency;
         if (control) {
-            if (!hardware_automatic(h)) {
+            if (h->has_forced && !hardware_automatic(h)) {
                 syslog(LOG_ERR, "automatic fan mode lost; relinquishing control");
+                result = 1;
+                break;
+            }
+            if (!h->has_forced && !changed_hardware && !hardware_automatic(h)) {
+                syslog(LOG_ERR, "manual fan mode already active; relinquishing control");
                 result = 1;
                 break;
             }
@@ -357,10 +362,12 @@ int main(int argc, char **argv) {
     }
     const char *path = monitor && argc == 4 ? argv[3] :
                        (run || validate) && argc == 3 ? argv[2] : CONFIG_PATH;
+    char model[64] = {0};
+    hardware_model(model, sizeof(model));
     Config config;
     config_defaults(&config);
     if (run || validate || (monitor && argc == 4)) {
-        if (!config_load(path, &config, run)) {
+        if (!config_load_for_model(path, &config, run, model[0] ? model : NULL)) {
             fprintf(stderr, "Configuration is invalid, unreadable, or insecure: %s\n", path);
             return 78;
         }
@@ -380,11 +387,30 @@ int main(int argc, char **argv) {
             fputs("Quit other fan controllers and restore automatic mode before verification.\n", stderr);
             result = 1;
         } else {
-            double targets[MAX_FANS];
+            double targets[MAX_FANS] = {0};
             for (size_t i = 0; i < hardware.fan_count; i++) targets[i] = hardware.fans[i].minimum;
-            result = hardware_apply(&hardware, targets, true) ? 0 : 1;
-            if (!result) puts("Fan minimum writes and readback verified; automatic mode retained.");
-            else fprintf(stderr, "Fan minimum verification failed: kernel=%x result=%u\n",
+            bool applied = hardware_apply(&hardware, targets, true);
+            result = applied ? 0 : 1;
+            if (!hardware.has_forced) {
+                bool restored = hardware_restore(&hardware);
+                if (!result && !restored) result = 1;
+                if (result) {
+                    for (size_t i = 0; i < hardware.fan_count; i++) {
+                        double mode = NAN, target = NAN, actual = NAN;
+                        smc_read(&hardware.smc, &hardware.fans[i].mode_key, &mode);
+                        smc_read(&hardware.smc, &hardware.fans[i].target_key, &target);
+                        smc_read(&hardware.smc, &hardware.fans[i].actual_key, &actual);
+                        fprintf(stderr, "fan=%zu requested=%.0f mode=%.0f target=%.0f actual=%.0f\n",
+                                i, targets[i], mode, target, actual);
+                    }
+                    fprintf(stderr, "apply=%s restore=%s\n", applied ? "ok" : "failed",
+                            restored ? "ok" : "failed");
+                }
+            }
+            if (!result) puts(hardware.has_forced ?
+                "Fan minimum writes and readback verified; automatic mode retained." :
+                "Fan target writes and readback verified; automatic mode restored.");
+            else fprintf(stderr, "Fan speed verification failed: kernel=%x result=%u\n",
                          hardware.smc.error, hardware.smc.result);
         }
     } else if (restore) {

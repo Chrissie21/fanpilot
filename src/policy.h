@@ -32,6 +32,7 @@ typedef struct {
 } Sample;
 
 void config_defaults(Config *config);
+void config_defaults_for_model(Config *config, const char *model);
 bool config_valid(const Config *config);
 double curve_value(const Curve *curve, double temperature);
 double policy_step(Policy *policy, const Config *config, Sample sample);

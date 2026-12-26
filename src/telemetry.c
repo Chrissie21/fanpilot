@@ -28,10 +28,17 @@ static bool discover_temperature(Smc *smc, const char *const *names, size_t coun
     return false;
 }
 
+bool hardware_model(char *model, size_t size) {
+    if (!model || !size) return false;
+    size_t length = size;
+    if (sysctlbyname("hw.model", model, &length, NULL, 0) || !length) return false;
+    model[size - 1] = '\0';
+    return model[0] != '\0';
+}
+
 bool hardware_open(Hardware *h) {
     memset(h, 0, sizeof(*h));
-    size_t size = sizeof(h->model);
-    if (sysctlbyname("hw.model", h->model, &size, NULL, 0)) return false;
+    if (!hardware_model(h->model, sizeof(h->model))) return false;
     if (!smc_open(&h->smc)) return false;
     SmcKey count_key;
     double count;
@@ -39,12 +46,14 @@ bool hardware_open(Hardware *h) {
         !smc_read(&h->smc, &count_key, &count) || count < 1 ||
         count > MAX_FANS || count != floor(count)) goto fail;
     h->fan_count = (size_t)count;
+    bool legacy = smc_key(&h->smc, "FS! ", &h->forced_key);
+    h->has_forced = legacy;
     for (size_t i = 0; i < h->fan_count; i++) {
         Fan *f = &h->fans[i];
         char key[5] = "F0Mn";
         key[1] = (char)('0' + i);
         if (!smc_key(&h->smc, key, &f->minimum_key) ||
-            !(f->minimum_key.attributes & 0x40) ||
+            (legacy && !(f->minimum_key.attributes & 0x40)) ||
             !smc_read(&h->smc, &f->minimum_key, &f->minimum)) goto fail;
         memcpy(key + 2, "Mx", 2);
         if (!smc_key(&h->smc, key, &f->maximum_key) ||
@@ -55,6 +64,19 @@ bool hardware_open(Hardware *h) {
         if (f->minimum < 1000 || f->minimum > f->maximum || f->maximum > 12000 ||
             (f->minimum_key.type != smc_fourcc("fpe2") &&
              f->minimum_key.type != smc_fourcc("flt "))) goto fail;
+        if (!legacy) {
+            char mode_name[5] = "F0Md", target_name[5] = "F0Tg";
+            mode_name[1] = target_name[1] = (char)('0' + i);
+            uint8_t encoded[32];
+            double mode;
+            if (!smc_key(&h->smc, mode_name, &f->mode_key) ||
+                f->mode_key.type != smc_fourcc("ui8 ") || f->mode_key.size != 1 ||
+                !(f->mode_key.attributes & 0x40) ||
+                !smc_key(&h->smc, target_name, &f->target_key) ||
+                !(f->target_key.attributes & 0x40) ||
+                !smc_encode(f->target_key.type, f->target_key.size, f->minimum, encoded) ||
+                !smc_read(&h->smc, &f->mode_key, &mode)) goto fail;
+        }
         f->applied = NAN;
     }
     const char *const cpu[] = {"TC0P", "TCXC", "TC0F", "TC0E", "TC0D"};
@@ -65,8 +87,7 @@ bool hardware_open(Hardware *h) {
         !discover_temperature(&h->smc, die, 5, &h->die_key)) goto fail;
     h->has_gpu = discover_temperature(&h->smc, gpu, 4, &h->gpu_key);
     h->has_gpu_die = discover_temperature(&h->smc, gpu_die, 4, &h->gpu_die_key);
-    h->has_forced = smc_key(&h->smc, "FS! ", &h->forced_key);
-    if (!h->has_forced) goto fail;
+    h->has_forced = legacy;
     h->mux = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleMuxControl"));
     h->host = mach_host_self();
     return true;
@@ -184,15 +205,83 @@ bool hardware_sample(Hardware *h, Sample *s, double now) {
     return ok;
 }
 
+static void pause_ms(unsigned milliseconds) {
+    struct timespec wait = {.tv_sec = 0, .tv_nsec = (long)milliseconds * 1000000};
+    nanosleep(&wait, NULL);
+}
+
+static bool read_until(Smc *smc, const SmcKey *key, double expected, double tolerance,
+                       double *actual, double timeout) {
+    double deadline = monotonic_seconds() + timeout;
+    for (;;) {
+        double value;
+        if (smc_read(smc, key, &value)) {
+            if (actual) *actual = value;
+            if (fabs(value - expected) <= tolerance) return true;
+        }
+        if (monotonic_seconds() >= deadline) return false;
+        pause_ms(10);
+    }
+}
+
 bool hardware_automatic(Hardware *h) {
-    double forced;
-    return h->has_forced && smc_read(&h->smc, &h->forced_key, &forced) && forced == 0;
+    if (h->has_forced) {
+        double forced;
+        return smc_read(&h->smc, &h->forced_key, &forced) && forced == 0;
+    }
+    for (size_t i = 0; i < h->fan_count; i++) {
+        double mode;
+        if (!smc_read(&h->smc, &h->fans[i].mode_key, &mode) || mode != 0) return false;
+    }
+    return h->fan_count > 0;
 }
 
 bool hardware_apply(Hardware *h, const double *targets, bool force) {
     for (size_t i = 0; i < h->fan_count; i++)
         if (!isfinite(targets[i]) || targets[i] < h->fans[i].minimum ||
             targets[i] > h->fans[i].maximum) return false;
+    if (!h->has_forced) {
+        bool mode_written[MAX_FANS] = {false}, target_written[MAX_FANS] = {false};
+        for (size_t i = 0; i < h->fan_count; i++) {
+            Fan *f = &h->fans[i];
+            double mode;
+            if (!smc_read(&h->smc, &f->mode_key, &mode)) return false;
+            if (mode != 1) {
+                if (!smc_write(&h->smc, &f->mode_key, 1)) return false;
+                mode_written[i] = true;
+            }
+        }
+        for (size_t i = 0; i < h->fan_count; i++) {
+            if (!mode_written[i]) continue;
+            double mode;
+            if (!read_until(&h->smc, &h->fans[i].mode_key, 1, 0, &mode, 2)) return false;
+        }
+        for (size_t i = 0; i < h->fan_count; i++) {
+            Fan *f = &h->fans[i];
+            double requested = targets[i], existing;
+            if (!smc_read(&h->smc, &f->target_key, &existing)) return false;
+            if (force || fabs(existing - requested) >= 40 ||
+                (requested == f->maximum && fabs(existing - requested) > .5) ||
+                (requested == f->minimum && fabs(existing - requested) > .5)) {
+                if (!smc_write(&h->smc, &f->target_key, requested)) return false;
+                if (force) {
+                    target_written[i] = true;
+                    continue;
+                }
+                f->applied = requested;
+            } else {
+                f->applied = existing;
+            }
+        }
+        for (size_t i = 0; i < h->fan_count; i++) {
+            if (!target_written[i]) continue;
+            double existing;
+            if (!read_until(&h->smc, &h->fans[i].target_key, targets[i], 2, &existing, 2))
+                return false;
+            h->fans[i].applied = existing;
+        }
+        return true;
+    }
     for (size_t i = 0; i < h->fan_count; i++) {
         Fan *f = &h->fans[i];
         double requested = targets[i], existing;
@@ -211,12 +300,28 @@ bool hardware_apply(Hardware *h, const double *targets, bool force) {
 
 bool hardware_restore(Hardware *h) {
     bool ok = true;
+    if (!h->has_forced) {
+        bool written[MAX_FANS] = {false};
+        for (size_t i = 0; i < h->fan_count; i++) {
+            Fan *f = &h->fans[i];
+            if (smc_write(&h->smc, &f->mode_key, 0)) written[i] = true;
+            else ok = false;
+            f->applied = NAN;
+        }
+        for (size_t i = 0; i < h->fan_count; i++) {
+            if (!written[i]) continue;
+            double mode;
+            if (!read_until(&h->smc, &h->fans[i].mode_key, 0, 0, &mode, 2)) ok = false;
+        }
+        return ok;
+    }
     for (size_t i = 0; i < h->fan_count; i++) {
         Fan *f = &h->fans[i];
         double value;
         if (!smc_write(&h->smc, &f->minimum_key, f->minimum) ||
             !smc_read(&h->smc, &f->minimum_key, &value) ||
             fabs(value - f->minimum) > 1) ok = false;
+        f->applied = NAN;
     }
     return ok;
 }
