@@ -13,7 +13,7 @@ rotation=/etc/newsyslog.d/local.fanpilot.conf
 
 "$project/build/fanpilot" validate "$project/config/fanpilot.plist"
 /usr/bin/codesign --verify --strict "$project/build/fanpilot"
-for directory in '/Library/Application Support/Fanpilot' /var/db/fanpilot /var/run/fanpilot; do
+for directory in /Library/PrivilegedHelperTools '/Library/Application Support/Fanpilot' /var/db/fanpilot /var/run/fanpilot; do
     if [ -L "$directory" ]; then
         printf 'Refusing symbolic link: %s\n' "$directory" >&2
         exit 1
@@ -65,6 +65,7 @@ trap 'exit 1' HUP INT TERM
 
 if [ "$active" -eq 1 ]; then launchctl bootout system/local.fanpilot; fi
 "$project/build/fanpilot" verify
+install -d -o root -g wheel -m 0755 /Library/PrivilegedHelperTools
 install -d -o root -g wheel -m 0755 '/Library/Application Support/Fanpilot' /var/run/fanpilot
 install -d -o root -g wheel -m 0700 /var/db/fanpilot
 install -o root -g wheel -m 0755 "$project/build/fanpilot" "$binary"

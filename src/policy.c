@@ -1,10 +1,21 @@
 #include "policy.h"
 #include <math.h>
 #include <string.h>
+#include <sys/sysctl.h>
 
 static double clamp(double x, double lo, double hi) { return fmin(hi, fmax(lo, x)); }
 
-void config_defaults(Config *c) {
+static bool uses_high_performance_profile(const char *model) {
+    static const char *const models[] = {
+        "MacBookPro15,1", "MacBookPro15,3", "MacBookPro16,1", "MacBookPro16,4"
+    };
+    if (!model) return false;
+    for (size_t i = 0; i < sizeof(models) / sizeof(*models); i++)
+        if (!strcmp(model, models[i])) return true;
+    return false;
+}
+
+void config_defaults_for_model(Config *c, const char *model) {
     *c = (Config){
         .curves = {
             {5, {{41, 0}, {50, .30}, {65, .50}, {78, .70}, {88, .85}}},
@@ -20,6 +31,20 @@ void config_defaults(Config *c) {
         .downgrade_seconds = 90, .hysteresis = 2,
         .ramp_up = .10, .ramp_down = .025
     };
+    if (!uses_high_performance_profile(model)) return;
+    c->curves[0] = (Curve){7, {{40, 0}, {47, .30}, {55, .50}, {63, .68},
+                               {72, .84}, {80, .95}, {88, 1}}};
+    c->curves[1] = (Curve){7, {{38, 0}, {45, .35}, {52, .55}, {60, .73},
+                               {68, .88}, {76, .96}, {84, 1}}};
+    c->curves[2] = (Curve){6, {{36, 0}, {42, .45}, {48, .68}, {55, .85},
+                               {63, .95}, {72, 1}}};
+}
+
+void config_defaults(Config *c) {
+    char model[64] = {0};
+    size_t size = sizeof(model);
+    if (sysctlbyname("hw.model", model, &size, NULL, 0) != 0 || !size) model[0] = '\0';
+    config_defaults_for_model(c, model[0] ? model : NULL);
 }
 
 bool config_valid(const Config *c) {

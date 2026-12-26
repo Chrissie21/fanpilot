@@ -1,1 +1,1 @@
-A lightweight, headless macOS daemon that automatically adjusts Intel Mac fan curves based on temperature and workload.
+A small headless macOS daemon that keeps Intel Macs cool by adjusting fans based on temperature and load. Works with both pre-T2 and T2 Macs, and picks the right fan curves for your Mac model automatically.

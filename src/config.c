@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <string.h>
 
@@ -65,9 +66,18 @@ static bool number(CFDictionaryRef dict, CFStringRef key, double *target) {
            CFNumberGetValue(item, kCFNumberDoubleType, target);
 }
 
-bool config_load(const char *path, Config *out, bool secure) {
+static bool curves_equal(const Curve *a, const Curve *b) {
+    if (a->count != b->count) return false;
+    for (size_t i = 0; i < a->count; i++)
+        if (a->points[i].temperature != b->points[i].temperature ||
+            a->points[i].fraction != b->points[i].fraction) return false;
+    return true;
+}
+
+bool config_load_for_model(const char *path, Config *out, bool secure,
+                           const char *model) {
     Config config;
-    config_defaults(&config);
+    config_defaults_for_model(&config, model);
     CFPropertyListRef plist = plist_read(path, secure);
     if (!plist) return false;
     bool ok = CFGetTypeID(plist) == CFDictionaryGetTypeID();
@@ -127,8 +137,29 @@ bool config_load(const char *path, Config *out, bool secure) {
             }
         }
     }
+    bool has_curves = curves != NULL;
     CFRelease(plist);
+    if (ok && has_curves) {
+        Config legacy, profile;
+        config_defaults_for_model(&legacy, "MacBookPro14,3");
+        config_defaults_for_model(&profile, model);
+        bool legacy_curves = true, model_curve_profile = false;
+        for (size_t k = 0; k < 3; k++) {
+            legacy_curves = legacy_curves && curves_equal(&config.curves[k], &legacy.curves[k]);
+            model_curve_profile = model_curve_profile ||
+                                  !curves_equal(&profile.curves[k], &legacy.curves[k]);
+        }
+        if (legacy_curves && model_curve_profile)
+            for (size_t k = 0; k < 3; k++) config.curves[k] = profile.curves[k];
+    }
     if (!ok || !config_valid(&config)) return false;
     *out = config;
     return true;
+}
+
+bool config_load(const char *path, Config *out, bool secure) {
+    char model[64] = {0};
+    size_t size = sizeof(model);
+    if (sysctlbyname("hw.model", model, &size, NULL, 0) != 0 || !size) model[0] = '\0';
+    return config_load_for_model(path, out, secure, model[0] ? model : NULL);
 }

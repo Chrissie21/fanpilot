@@ -21,9 +21,13 @@ static Sample sample(double temperature, double load) {
                     .cpu = load, .gpu = 0, .elapsed = 2, .sensors_valid = true};
 }
 
+static void legacy_defaults(Config *c) {
+    config_defaults_for_model(c, "MacBookPro14,3");
+}
+
 static void curves(void) {
     Config c;
-    config_defaults(&c);
+    legacy_defaults(&c);
     check(config_valid(&c));
     for (unsigned k = 0; k < 3; k++) {
         Curve *curve = &c.curves[k];
@@ -43,17 +47,17 @@ static void curves(void) {
     check(fan_target(.75, 2000, 5489) == 4117);
     c.curves[0].points[1].temperature = 41;
     check(!config_valid(&c));
-    config_defaults(&c);
+    legacy_defaults(&c);
     c.curves[2].points[4].fraction = .8;
     check(!config_valid(&c));
-    config_defaults(&c);
+    legacy_defaults(&c);
     c.emergency_temperature = NAN;
     check(!config_valid(&c));
 }
 
 static void transitions(void) {
     Config c;
-    config_defaults(&c);
+    legacy_defaults(&c);
     Policy p = {0};
     for (unsigned i = 0; i < 30; i++) policy_step(&p, &c, sample(45, .1));
     check(p.mode == BALANCED && !p.emergency);
@@ -101,7 +105,7 @@ static void transitions(void) {
 
 static void emergencies(void) {
     Config c;
-    config_defaults(&c);
+    legacy_defaults(&c);
     Policy p = {0};
     check(policy_step(&p, &c, sample(85, .01)) == 1 && p.emergency);
     for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, sample(65, .01));
@@ -141,6 +145,9 @@ static void encoding(void) {
     check(!smc_encode(smc_fourcc("fpe2"), 2, 16384, bytes));
     check(!smc_encode(smc_fourcc("fpe2"), 2, -1, bytes));
     check(!smc_encode(smc_fourcc("ui16"), 2, 1, bytes));
+    check(smc_encode(smc_fourcc("ui8 "), 1, 1, bytes) && bytes[0] == 1);
+    check(!smc_encode(smc_fourcc("ui8 "), 1, 256, bytes));
+    check(!smc_encode(smc_fourcc("ui8 "), 2, 1, bytes));
     check(smc_encode(smc_fourcc("flt "), 4, 5927, bytes));
     check(smc_decode(smc_fourcc("flt "), 4, bytes) == 5927);
     bytes[0] = 0xff; bytes[1] = 0x80;
@@ -151,7 +158,11 @@ static void encoding(void) {
 
 static void configurations(void) {
     Config c;
-    check(config_load("config/fanpilot.plist", &c, false));
+    check(config_load_for_model("config/fanpilot.plist", &c, false, "MacBookPro14,3"));
+    check(c.curves[0].points[0].temperature == 41);
+    check(config_load_for_model("config/fanpilot.plist", &c, false, "MacBookPro16,1"));
+    check(c.curves[0].points[0].temperature == 40);
+    check(config_load_for_model("config/fanpilot.plist", &c, false, "Unsupported1,1"));
     check(c.curves[0].points[0].temperature == 41);
     char path[] = "/tmp/fanpilot-tests.XXXXXX";
     int fd = mkstemp(path);
@@ -215,7 +226,7 @@ static void configurations(void) {
 
 static void dgpu_cooling(void) {
     Config c;
-    config_defaults(&c);
+    legacy_defaults(&c);
     Policy p = {0};
     Sample s = sample(40, .05);
     for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, s);
@@ -258,17 +269,17 @@ static void dgpu_cooling(void) {
     check(p.fraction == 0);
     c.dgpu_minimum_fraction = NAN;
     check(!config_valid(&c));
-    config_defaults(&c);
+    legacy_defaults(&c);
     c.dgpu_minimum_fraction = 1.01;
     check(!config_valid(&c));
-    config_defaults(&c);
+    legacy_defaults(&c);
     c.dgpu_hold_seconds = -1;
     check(!config_valid(&c));
 }
 
 static void workload_cooling(void) {
     Config c;
-    config_defaults(&c);
+    legacy_defaults(&c);
     Policy p = {0};
     Sample s = sample(40, .05);
     for (unsigned i = 0; i < 20; i++) policy_step(&p, &c, s);
@@ -317,7 +328,7 @@ static void workload_cooling(void) {
     s.elapsed = 2;
     s.sensors_valid = false;
     check(policy_step(&p, &c, s) == 1 && p.emergency);
-    config_defaults(&c);
+    legacy_defaults(&c);
     c.workload_minimum_fraction = 0;
     p = (Policy){0};
     s = sample(40, .65);
@@ -325,17 +336,17 @@ static void workload_cooling(void) {
     check(p.fraction == 0);
     c.workload_load = NAN;
     check(!config_valid(&c));
-    config_defaults(&c);
+    legacy_defaults(&c);
     c.workload_minimum_fraction = INFINITY;
     check(!config_valid(&c));
-    config_defaults(&c);
+    legacy_defaults(&c);
     c.workload_hold_seconds = NAN;
     check(!config_valid(&c));
 }
 
 static void die_cooling(void) {
     Config c;
-    config_defaults(&c);
+    legacy_defaults(&c);
     Policy p = {0};
     Sample s = sample(40, .05);
     for (unsigned i = 0; i < 10; i++) policy_step(&p, &c, s);
@@ -351,7 +362,27 @@ static void die_cooling(void) {
     check(policy_step(&p, &c, s) == 1 && p.emergency);
 }
 
+static void model_profiles(void) {
+    Config legacy, modern, unknown, host;
+    legacy_defaults(&legacy);
+    config_defaults_for_model(&modern, "MacBookPro16,1");
+    config_defaults_for_model(&unknown, "FutureMac1,1");
+    config_defaults(&host);
+    check(config_valid(&legacy) && config_valid(&modern) &&
+          config_valid(&unknown) && config_valid(&host));
+    for (unsigned k = 0; k < 3; k++) {
+        for (double t = 40; t <= 80; t += 5)
+            check(curve_value(&modern.curves[k], t) >=
+                  curve_value(&legacy.curves[k], t));
+        check(curve_value(&modern.curves[k], 60) >
+              curve_value(&legacy.curves[k], 60));
+    }
+    check(unknown.curves[0].points[0].temperature == legacy.curves[0].points[0].temperature &&
+          unknown.curves[0].points[0].fraction == legacy.curves[0].points[0].fraction);
+}
+
 int main(void) {
+    model_profiles();
     curves();
     transitions();
     emergencies();

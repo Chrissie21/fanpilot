@@ -98,6 +98,10 @@ bool smc_encode(uint32_t type, uint32_t size, double value, uint8_t bytes[32]) {
         memcpy(bytes, &encoded, sizeof(encoded));
         return true;
     }
+    if (type == smc_fourcc("ui8 ") && size == 1 && value <= 255) {
+        bytes[0] = (uint8_t)lround(value);
+        return true;
+    }
     return false;
 }
 
