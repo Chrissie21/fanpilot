@@ -182,7 +182,7 @@ double policy_step(Policy *p, const Config *c, Sample s) {
     if (s.temperature > p->temperature) p->temperature = s.temperature;
     else if (s.temperature < p->temperature - c->hysteresis)
         p->temperature += (s.temperature - p->temperature) * (1 - exp(-dt / 12));
-    double predicted = s.temperature + clamp(rate * 4, 0, 6);
+    double predicted = s.temperature + clamp(raw_rate * 4, 0, 6);
     Mode thermal = predicted >= c->extreme_temperature ? EXTREME :
                    predicted >= c->performance_temperature ? PERFORMANCE : BALANCED;
     Mode requested = p->load >= c->extreme_load ? EXTREME :

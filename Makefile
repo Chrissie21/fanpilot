@@ -2,7 +2,7 @@ CC = clang
 CPPFLAGS = -Isrc
 CFLAGS = -std=c17 -O2 -Wall -Wextra -Werror -Wpedantic -fstack-protector-strong
 LDLIBS = -framework IOKit -framework CoreFoundation
-SOURCES = src/main.c src/smc.c src/policy.c src/config.c src/telemetry.c
+SOURCES = src/main.c src/smc.c src/policy.c src/config.c src/telemetry.c src/power.c
 
 .PHONY: all test check clean install uninstall
 
@@ -15,8 +15,8 @@ build/fanpilot: $(SOURCES) $(wildcard src/*.h) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(LDLIBS) -o $@
 	codesign --force --sign - $@
 
-build/tests: tests/test.c src/smc.c src/policy.c src/config.c $(wildcard src/*.h) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -fsanitize=address,undefined tests/test.c src/smc.c src/policy.c src/config.c $(LDLIBS) -o $@
+build/tests: tests/test.c src/smc.c src/policy.c src/config.c src/power.c $(wildcard src/*.h) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -fsanitize=address,undefined tests/test.c src/smc.c src/policy.c src/config.c src/power.c $(LDLIBS) -o $@
 
 build/hardware-tests: tests/hardware.c src/telemetry.c $(wildcard src/*.h) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -fsanitize=address,undefined tests/hardware.c $(LDLIBS) -o $@
