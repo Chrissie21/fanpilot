@@ -103,6 +103,17 @@ static void transitions(void) {
     check(p.mode == EXTREME && p.downgrade_seconds <= c.interval);
 }
 
+static void idle_noise(void) {
+    Config c;
+    legacy_defaults(&c);
+    Policy p = {0};
+    for (unsigned i = 0; i < 20; i++) policy_step(&p, &c, sample(55, .95));
+    check(p.mode == EXTREME);
+    for (unsigned i = 0; i < 130; i++)
+        policy_step(&p, &c, sample(50 + ((i & 1) ? 1.2 : -1.2), .05));
+    check(p.mode == BALANCED);
+}
+
 static void emergencies(void) {
     Config c;
     legacy_defaults(&c);
@@ -385,6 +396,7 @@ int main(void) {
     model_profiles();
     curves();
     transitions();
+    idle_noise();
     emergencies();
     encoding();
     configurations();

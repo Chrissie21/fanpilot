@@ -1,5 +1,8 @@
 #include "config.h"
 #include "telemetry.h"
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -22,9 +25,82 @@
 static volatile sig_atomic_t stopping;
 static volatile sig_atomic_t reloading;
 
+typedef struct {
+    Hardware *hardware;
+    io_connect_t root_port;
+    io_object_t notifier;
+    IONotificationPortRef port;
+    volatile sig_atomic_t sleeping;
+    volatile sig_atomic_t woke;
+} PowerMonitor;
+
 static void signal_received(int signal) {
     if (signal == SIGHUP) reloading = 1;
     else stopping = 1;
+}
+
+static void power_changed(void *refcon, io_service_t service, natural_t message,
+                          void *argument) {
+    (void)service;
+    PowerMonitor *monitor = refcon;
+    if (message == kIOMessageCanSystemSleep) {
+        IOAllowPowerChange(monitor->root_port, (intptr_t)argument);
+    } else if (message == kIOMessageSystemWillSleep) {
+        monitor->sleeping = 1;
+        bool restored = monitor->hardware && hardware_restore(monitor->hardware);
+        if (restored) syslog(LOG_NOTICE, "system sleep; automatic fan mode restored");
+        else syslog(LOG_ERR, "system sleep; automatic fan mode restoration failed");
+        IOAllowPowerChange(monitor->root_port, (intptr_t)argument);
+    } else if (message == kIOMessageSystemHasPoweredOn) {
+        monitor->sleeping = 0;
+        monitor->woke = 1;
+        syslog(LOG_NOTICE, "system wake; resuming fan control");
+    }
+}
+
+static bool power_start(PowerMonitor *monitor, Hardware *hardware) {
+    memset(monitor, 0, sizeof(*monitor));
+    monitor->hardware = hardware;
+    monitor->root_port = IORegisterForSystemPower(monitor, &monitor->port,
+                                                  power_changed, &monitor->notifier);
+    if (!monitor->root_port || !monitor->port) {
+        if (monitor->port) IONotificationPortDestroy(monitor->port);
+        if (monitor->root_port) IOServiceClose(monitor->root_port);
+        memset(monitor, 0, sizeof(*monitor));
+        return false;
+    }
+    CFRunLoopAddSource(CFRunLoopGetCurrent(),
+                       IONotificationPortGetRunLoopSource(monitor->port),
+                       kCFRunLoopDefaultMode);
+    return true;
+}
+
+static void power_stop(PowerMonitor *monitor) {
+    if (!monitor->port) return;
+    IONotificationPortRef port = monitor->port;
+    CFRunLoopRemoveSource(CFRunLoopGetCurrent(),
+                          IONotificationPortGetRunLoopSource(port),
+                          kCFRunLoopDefaultMode);
+    IODeregisterForSystemPower(&monitor->notifier);
+    IOServiceClose(monitor->root_port);
+    IONotificationPortDestroy(port);
+    memset(monitor, 0, sizeof(*monitor));
+}
+
+static void wait_seconds(double seconds, PowerMonitor *power) {
+    if (seconds <= 0) return;
+    if (!power || !power->port) {
+        struct timespec wait = {.tv_sec = (time_t)seconds,
+                                .tv_nsec = (long)((seconds - floor(seconds)) * 1e9)};
+        nanosleep(&wait, NULL);
+        return;
+    }
+    double deadline = monotonic_seconds() + seconds;
+    while (!stopping && !power->sleeping) {
+        double remaining = deadline - monotonic_seconds();
+        if (remaining <= 0) break;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, fmin(remaining, .25), false);
+    }
 }
 
 static bool private_directory(const char *path, mode_t mode) {
@@ -231,6 +307,9 @@ static int loop(Hardware *h, const char *path, Config config, bool control, doub
     sigaction(SIGHUP, &action, NULL);
     setvbuf(stdout, NULL, _IOLBF, 0);
     openlog("fanpilot", LOG_PID | LOG_NDELAY, LOG_DAEMON);
+    PowerMonitor power = {0};
+    if (control && !power_start(&power, h))
+        syslog(LOG_ERR, "power notifications unavailable; sleep handling disabled");
     Policy policy = {0};
     unsigned long samples = 0;
     double start = monotonic_seconds(), previous = start;
@@ -238,6 +317,15 @@ static int loop(Hardware *h, const char *path, Config config, bool control, doub
     bool changed_hardware = false;
     int result = 0;
     while (!stopping) {
+        if (power.port && power.sleeping) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, .5, false);
+            continue;
+        }
+        if (power.woke) {
+            power.woke = 0;
+            conflict_at = 0;
+            attest_at = 0;
+        }
         double now = monotonic_seconds();
         if (!control && samples && now - start >= duration) break;
         if (reloading) {
@@ -305,10 +393,9 @@ static int loop(Hardware *h, const char *path, Config config, bool control, doub
                           config.idle_interval : config.interval;
         if (!control) interval = fmin(interval, duration - (monotonic_seconds() - start));
         double delay = fmax(0, interval - (monotonic_seconds() - now));
-        struct timespec wait = {.tv_sec = (time_t)delay,
-                               .tv_nsec = (long)((delay - floor(delay)) * 1e9)};
-        if (delay > 0) nanosleep(&wait, NULL);
+        wait_seconds(delay, control ? &power : NULL);
     }
+    if (power.port) power_stop(&power);
     if (control && changed_hardware) {
         if (!hardware_restore(h)) {
             syslog(LOG_ERR, "original fan minimum restoration failed");

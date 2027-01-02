@@ -24,7 +24,7 @@ typedef struct {
     bool initialized, emergency, gpu_active;
     double candidate_seconds, downgrade_seconds, recovery_seconds, dgpu_seconds;
     double workload_seconds, workload_hold;
-    double load, temperature, last_temperature, fraction;
+    double load, temperature, last_temperature, temperature_rate, fraction;
 } Policy;
 typedef struct {
     double temperature, die_temperature, cpu, gpu, elapsed;
