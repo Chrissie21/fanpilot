@@ -169,9 +169,16 @@ double policy_step(Policy *p, const Config *c, Sample s) {
         if (p->recovery_seconds < 30) return 1;
         p->emergency = false;
         p->temperature = p->last_temperature = s.temperature;
+        p->temperature_rate = 0;
     }
-    double rate = gap || first ? 0 : (s.temperature - p->last_temperature) / fmax(dt, .1);
+    double raw_rate = gap || first || !isfinite(s.temperature) ||
+        !isfinite(p->last_temperature) ? 0 :
+        (s.temperature - p->last_temperature) / fmax(dt, .1);
     p->last_temperature = s.temperature;
+    if (gap || first) p->temperature_rate = 0;
+    else p->temperature_rate += (raw_rate - p->temperature_rate) *
+                                (1 - exp(-dt / 8));
+    double rate = p->temperature_rate;
     if (s.temperature > p->temperature) p->temperature = s.temperature;
     else if (s.temperature < p->temperature - c->hysteresis)
         p->temperature += (s.temperature - p->temperature) * (1 - exp(-dt / 12));
