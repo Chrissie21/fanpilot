@@ -298,6 +298,12 @@ bool hardware_apply(Hardware *h, const double *targets, bool force) {
     return true;
 }
 
+bool hardware_minimum(Hardware *h) {
+    double targets[MAX_FANS];
+    for (size_t i = 0; i < h->fan_count; i++) targets[i] = h->fans[i].minimum;
+    return hardware_apply(h, targets, true);
+}
+
 bool hardware_restore(Hardware *h) {
     bool ok = true;
     if (!h->has_forced) {

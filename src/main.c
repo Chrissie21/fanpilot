@@ -47,9 +47,14 @@ static void power_changed(void *refcon, io_service_t service, natural_t message,
         IOAllowPowerChange(monitor->root_port, (intptr_t)argument);
     } else if (message == kIOMessageSystemWillSleep) {
         monitor->sleeping = 1;
-        bool restored = monitor->hardware && hardware_restore(monitor->hardware);
-        if (restored) syslog(LOG_NOTICE, "system sleep; automatic fan mode restored");
-        else syslog(LOG_ERR, "system sleep; automatic fan mode restoration failed");
+        bool parked = monitor->hardware && hardware_minimum(monitor->hardware);
+        if (parked) {
+            syslog(LOG_NOTICE, "system sleep; fans held at minimum target");
+        } else {
+            bool restored = monitor->hardware && hardware_restore(monitor->hardware);
+            if (restored) syslog(LOG_NOTICE, "system sleep; minimum target failed, automatic mode restored");
+            else syslog(LOG_ERR, "system sleep; minimum target and automatic fallback failed");
+        }
         IOAllowPowerChange(monitor->root_port, (intptr_t)argument);
     } else if (message == kIOMessageSystemHasPoweredOn) {
         monitor->sleeping = 0;

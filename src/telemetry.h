@@ -34,6 +34,7 @@ void hardware_close(Hardware *hardware);
 bool hardware_sample(Hardware *hardware, Sample *sample, double now);
 bool hardware_automatic(Hardware *hardware);
 bool hardware_apply(Hardware *hardware, const double *targets, bool force);
+bool hardware_minimum(Hardware *hardware);
 bool hardware_restore(Hardware *hardware);
 bool controller_conflict(char *name, size_t size);
 double monotonic_seconds(void);
