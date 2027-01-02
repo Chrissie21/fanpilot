@@ -1,4 +1,5 @@
 #include "config.h"
+#include "power.h"
 #include "smc.h"
 #include <assert.h>
 #include <fcntl.h>
@@ -373,6 +374,31 @@ static void die_cooling(void) {
     check(policy_step(&p, &c, s) == 1 && p.emergency);
 }
 
+static void power_gating(void) {
+    PowerState full = {.capabilities = 0x0f, .lid_closed = 0, .lid_sleeps = 1};
+    check(power_state_allows_control(&full));
+    PowerState dark = full;
+    dark.capabilities = 0x09;
+    check(!power_state_allows_control(&dark));
+    PowerState closed = full;
+    closed.lid_closed = 1;
+    check(!power_state_allows_control(&closed));
+    PowerState clamshell_external = closed;
+    clamshell_external.lid_sleeps = 0;
+    check(power_state_allows_control(&clamshell_external));
+    PowerState desktop = full;
+    desktop.lid_closed = -1;
+    desktop.lid_sleeps = -1;
+    check(power_state_allows_control(&desktop));
+    PowerState unknown = {.capabilities = -1, .lid_closed = -1, .lid_sleeps = -1};
+    check(power_state_allows_control(&unknown));
+    check(!power_wake_ready(false, 29, &full));
+    check(power_wake_ready(true, 1, &full));
+    check(!power_wake_ready(true, 1, &dark));
+    check(!power_wake_ready(false, 31, &closed));
+    check(power_wake_ready(false, 31, &full));
+}
+
 static void model_profiles(void) {
     Config legacy, modern, unknown, host;
     legacy_defaults(&legacy);
@@ -393,6 +419,7 @@ static void model_profiles(void) {
 }
 
 int main(void) {
+    power_gating();
     model_profiles();
     curves();
     transitions();

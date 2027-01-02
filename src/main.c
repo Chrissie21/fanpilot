@@ -1,4 +1,5 @@
 #include "config.h"
+#include "power.h"
 #include "telemetry.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOMessage.h>
@@ -32,7 +33,12 @@ typedef struct {
     IONotificationPortRef port;
     volatile sig_atomic_t sleeping;
     volatile sig_atomic_t woke;
+    double sleep_at;
 } PowerMonitor;
+
+static double awake_now(void) {
+    return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+}
 
 static void signal_received(int signal) {
     if (signal == SIGHUP) reloading = 1;
@@ -47,19 +53,17 @@ static void power_changed(void *refcon, io_service_t service, natural_t message,
         IOAllowPowerChange(monitor->root_port, (intptr_t)argument);
     } else if (message == kIOMessageSystemWillSleep) {
         monitor->sleeping = 1;
-        bool parked = monitor->hardware && hardware_minimum(monitor->hardware);
-        if (parked) {
-            syslog(LOG_NOTICE, "system sleep; fans held at minimum target");
-        } else {
-            bool restored = monitor->hardware && hardware_restore(monitor->hardware);
-            if (restored) syslog(LOG_NOTICE, "system sleep; minimum target failed, automatic mode restored");
-            else syslog(LOG_ERR, "system sleep; minimum target and automatic fallback failed");
-        }
+        monitor->woke = 0;
+        monitor->sleep_at = awake_now();
+        bool restored = monitor->hardware && hardware_restore(monitor->hardware);
+        if (restored) syslog(LOG_NOTICE, "system sleep; automatic fan mode restored");
+        else syslog(LOG_ERR, "system sleep; automatic fan mode restoration failed");
         IOAllowPowerChange(monitor->root_port, (intptr_t)argument);
     } else if (message == kIOMessageSystemHasPoweredOn) {
-        monitor->sleeping = 0;
-        monitor->woke = 1;
-        syslog(LOG_NOTICE, "system wake; resuming fan control");
+        if (monitor->sleeping) {
+            monitor->woke = 1;
+            syslog(LOG_NOTICE, "system wake notification; checking full wake state");
+        }
     }
 }
 
@@ -101,14 +105,14 @@ static void wait_seconds(double seconds, PowerMonitor *power) {
         return;
     }
     if (seconds <= 0) {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true);
         return;
     }
     double deadline = monotonic_seconds() + seconds;
     while (!stopping && !power->sleeping) {
         double remaining = deadline - monotonic_seconds();
         if (remaining <= 0) break;
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, remaining, false);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, remaining, true);
     }
 }
 
@@ -327,13 +331,40 @@ static int loop(Hardware *h, const char *path, Config config, bool control, doub
     int result = 0;
     while (!stopping) {
         if (power.port && power.sleeping) {
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5, false);
-            continue;
+            PowerState state;
+            power_state_read(&state);
+            if (power_wake_ready(power.woke != 0, awake_now() - power.sleep_at, &state)) {
+                power.sleeping = 0;
+                power.woke = 0;
+                conflict_at = 0;
+                attest_at = 0;
+                syslog(LOG_NOTICE, "full system wake; resuming fan control");
+            } else {
+                if (power.woke == 1) {
+                    power.woke = 2;
+                    syslog(LOG_NOTICE, "system dark wake; fans remain under automatic control");
+                }
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5, true);
+                continue;
+            }
         }
-        if (power.woke) {
-            power.woke = 0;
-            conflict_at = 0;
-            attest_at = 0;
+        if (power.port) {
+            PowerState state;
+            power_state_read(&state);
+            if (!power_state_allows_control(&state)) {
+                if (changed_hardware) {
+                    bool restored = hardware_restore(h);
+                    if (restored)
+                        syslog(LOG_NOTICE, "system left full wake; automatic fan mode restored");
+                    else
+                        syslog(LOG_ERR, "system left full wake; automatic fan mode restoration failed");
+                }
+                power.sleeping = 1;
+                power.woke = 2;
+                power.sleep_at = awake_now();
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5, true);
+                continue;
+            }
         }
         double now = monotonic_seconds();
         if (!control && samples && now - start >= duration) break;

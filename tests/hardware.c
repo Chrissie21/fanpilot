@@ -171,7 +171,6 @@ int main(void) {
     h = fixture();
     targets[0] = targets[1] = 6000;
     check(hardware_apply(&h, targets, false) && minima[0] == 6000 && minima[1] == 6000);
-    check(hardware_minimum(&h) && minima[0] == 2000 && minima[1] == 2000);
     targets[0] = targets[1] = 2000;
     check(hardware_apply(&h, targets, false) && minima[0] == 2000 && minima[1] == 2000);
     h = fixture_t2();
@@ -192,11 +191,6 @@ int main(void) {
           target_rpm[0] == 3220 && target_rpm[1] == 4200);
     check(hardware_restore(&h) && modes[0] == 0 && modes[1] == 0 && writes == 8);
     check(hardware_automatic(&h));
-    h = fixture_t2();
-    check(hardware_apply(&h, t2targets, false) && writes == 4);
-    check(hardware_minimum(&h) && modes[0] == 1 && modes[1] == 1 &&
-          target_rpm[0] == 2000 && target_rpm[1] == 2000 && writes == 6);
-    check(!hardware_automatic(&h));
     h = fixture_t2();
     double invalid_t2[] = {3200, NAN};
     check(!hardware_apply(&h, invalid_t2, false) && writes == 0 && modes[0] == 0);
