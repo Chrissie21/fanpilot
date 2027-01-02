@@ -88,18 +88,22 @@ static void power_stop(PowerMonitor *monitor) {
 }
 
 static void wait_seconds(double seconds, PowerMonitor *power) {
-    if (seconds <= 0) return;
     if (!power || !power->port) {
+        if (seconds <= 0) return;
         struct timespec wait = {.tv_sec = (time_t)seconds,
                                 .tv_nsec = (long)((seconds - floor(seconds)) * 1e9)};
         nanosleep(&wait, NULL);
+        return;
+    }
+    if (seconds <= 0) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
         return;
     }
     double deadline = monotonic_seconds() + seconds;
     while (!stopping && !power->sleeping) {
         double remaining = deadline - monotonic_seconds();
         if (remaining <= 0) break;
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, fmin(remaining, .25), false);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, remaining, false);
     }
 }
 
@@ -318,7 +322,7 @@ static int loop(Hardware *h, const char *path, Config config, bool control, doub
     int result = 0;
     while (!stopping) {
         if (power.port && power.sleeping) {
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode, .5, false);
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5, false);
             continue;
         }
         if (power.woke) {
